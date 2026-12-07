@@ -12,24 +12,79 @@ import {
   Table, 
   FileText, 
   Maximize2, 
-  X,
-  FileSpreadsheet
+  X, 
+  FileSpreadsheet, 
+  Calendar, 
+  Users,
+  DollarSign,
+  RotateCcw
 } from 'lucide-react';
 import Papa from 'papaparse';
 import { 
   processZendesk, 
   processTimelogs, 
   processBreaklogs, 
-  processHourlyComments,
+  processBreaklogsCutoff,
+  processDailyProd,
+  processHourlyProd,
+  getRoundedEstNowString,
   ProcessingResult 
 } from './lib/csv-processor';
 import VolumeExtractorWidget from './components/VolumeExtractorWidget';
 import InstructionsTab from './components/InstructionsTab';
+import { DailyProdSection } from './components/DailyProdSection';
+import RosterTab from './components/RosterTab';
+import BillableHoursTab from './components/BillableHoursTab';
+
+const EST_HOUR_OPTIONS = Array.from({ length: 24 }, (_, h) => {
+  const hh = String(h).padStart(2, '0');
+  const period = h < 12 ? 'AM' : 'PM';
+  const hour12 = h % 12 === 0 ? 12 : h % 12;
+  return {
+    value: hh,
+    label: `${hh}:00 (${hour12} ${period} EST)`
+  };
+});
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<'sanitizer' | 'volumes' | 'guide'>('sanitizer');
-  const [includeHeaders, setIncludeHeaders] = useState(true);
+  const [activeTab, setActiveTab] = useState<'sanitizer' | 'volumes' | 'daily' | 'billable' | 'roster' | 'guide'>('sanitizer');
+  const [includeHeaders, setIncludeHeaders] = useState(false);
   const [autoFillMissingEnd, setAutoFillMissingEnd] = useState(true);
+  const [endTimeMode, setEndTimeMode] = useState<'auto' | 'manual'>('auto');
+  const [selectedEstHour, setSelectedEstHour] = useState<string>('auto');
+  const [manualEndTime, setManualEndTime] = useState<string>(() => getRoundedEstNowString());
+
+  const currentEstPreview = getRoundedEstNowString();
+  const effectiveCustomEndTime = endTimeMode === 'manual' ? manualEndTime : undefined;
+
+  const handleEstHourSelect = (val: string) => {
+    if (val === 'auto') {
+      setSelectedEstHour('auto');
+      setEndTimeMode('auto');
+      setManualEndTime(getRoundedEstNowString());
+    } else {
+      setSelectedEstHour(val);
+      setEndTimeMode('manual');
+      setManualEndTime(getRoundedEstNowString(val));
+    }
+  };
+
+  const handleManualEndTimeChange = (val: string) => {
+    setEndTimeMode('manual');
+    setManualEndTime(val);
+    const match = val.trim().match(/^\d{2}\s+[A-Za-z]{3}\s+\d{4}\s+(\d{2}):00:00$/);
+    if (match && Number(match[1]) >= 0 && Number(match[1]) <= 23) {
+      setSelectedEstHour(match[1]);
+    } else {
+      setSelectedEstHour('custom');
+    }
+  };
+
+  const resetEndTimeToAuto = () => {
+    setSelectedEstHour('auto');
+    setEndTimeMode('auto');
+    setManualEndTime(getRoundedEstNowString());
+  };
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-800 flex flex-col items-center p-3 sm:p-6 lg:p-8 font-sans">
@@ -43,11 +98,11 @@ export default function App() {
                 Hourly Shenanigans
               </h1>
               <p className="text-slate-400 text-sm mt-1">
-                Process Zendesk queues, clean logs, aggregate hourly comments, and format for Google Sheets.
+                Process Zendesk queues, clean logs, apply interval break cutoffs, and format for Google Sheets.
               </p>
             </div>
             
-            {/* Tab Navigation */}
+            {/* Tab Navigation: Prioritizing most used tabs first */}
             <div className="flex flex-wrap bg-slate-800 p-1 rounded-lg gap-1">
               <button 
                 onClick={() => setActiveTab('sanitizer')}
@@ -55,7 +110,7 @@ export default function App() {
                   activeTab === 'sanitizer' ? 'bg-blue-600 text-white shadow-sm' : 'text-slate-400 hover:text-white hover:bg-slate-700/50'
                 }`}
               >
-                <Filter size={16} /> Data Sanitizers (4)
+                <Filter size={16} /> Data Sanitizers (3)
               </button>
               <button 
                 onClick={() => setActiveTab('volumes')}
@@ -64,6 +119,30 @@ export default function App() {
                 }`}
               >
                 <Clock size={16} /> Hourly Volumes
+              </button>
+              <button 
+                onClick={() => setActiveTab('daily')}
+                className={`flex items-center gap-2 px-3 sm:px-4 py-2 rounded-md text-sm font-bold transition-colors ${
+                  activeTab === 'daily' ? 'bg-teal-600 text-white shadow-sm' : 'text-slate-400 hover:text-white hover:bg-slate-700/50'
+                }`}
+              >
+                <Calendar size={16} /> Daily Reports (4)
+              </button>
+              <button 
+                onClick={() => setActiveTab('billable')}
+                className={`flex items-center gap-2 px-3 sm:px-4 py-2 rounded-md text-sm font-bold transition-colors ${
+                  activeTab === 'billable' ? 'bg-emerald-600 text-white shadow-sm' : 'text-slate-400 hover:text-white hover:bg-slate-700/50'
+                }`}
+              >
+                <DollarSign size={16} /> Billable Hours
+              </button>
+              <button 
+                onClick={() => setActiveTab('roster')}
+                className={`flex items-center gap-2 px-3 sm:px-4 py-2 rounded-md text-sm font-bold transition-colors ${
+                  activeTab === 'roster' ? 'bg-amber-600 text-white shadow-sm' : 'text-slate-400 hover:text-white hover:bg-slate-700/50'
+                }`}
+              >
+                <Users size={16} /> Roster
               </button>
               <button 
                 onClick={() => setActiveTab('guide')}
@@ -94,18 +173,72 @@ export default function App() {
 
                 <div className="hidden sm:block h-4 w-px bg-slate-200" aria-hidden="true" />
 
-                <label className="flex items-center gap-2 text-sm font-bold text-slate-700 cursor-pointer select-none">
-                  <input 
-                    type="checkbox" 
-                    checked={autoFillMissingEnd}
-                    onChange={(e) => setAutoFillMissingEnd(e.target.checked)}
-                    className="w-4 h-4 text-indigo-600 rounded border-slate-300 focus:ring-indigo-500"
-                  />
-                  <span>
-                    Auto-fill missing Logout/End times with EST hour{' '}
-                    <span className="font-normal text-slate-500">(Timelogs & Breaklogs)</span>
-                  </span>
-                </label>
+                <div className="flex flex-wrap items-center gap-3">
+                  <label className="flex items-center gap-2 text-sm font-bold text-slate-700 cursor-pointer select-none">
+                    <input 
+                      type="checkbox" 
+                      checked={autoFillMissingEnd}
+                      onChange={(e) => setAutoFillMissingEnd(e.target.checked)}
+                      className="w-4 h-4 text-indigo-600 rounded border-slate-300 focus:ring-indigo-500"
+                    />
+                    <span>
+                      Fill missing Logout/End times{' '}
+                      <span className="font-normal text-slate-500">(Timelogs &amp; Breaklogs)</span>
+                    </span>
+                  </label>
+
+                  {autoFillMissingEnd && (
+                    <div className="flex flex-wrap items-center gap-2 bg-slate-50 px-2.5 py-1.5 rounded-lg border border-slate-200">
+                      <Clock size={14} className={endTimeMode === 'manual' ? 'text-amber-600 shrink-0' : 'text-indigo-600 shrink-0'} />
+                      <select
+                        aria-label="Select EST hour for missing Logout/End times"
+                        value={selectedEstHour}
+                        onChange={(e) => handleEstHourSelect(e.target.value)}
+                        className="text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-md px-2 py-1 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                      >
+                        <option value="auto">Auto EST (Current Hour)</option>
+                        {EST_HOUR_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                        {selectedEstHour === 'custom' && (
+                          <option value="custom">Custom Timestamp</option>
+                        )}
+                      </select>
+
+                      <input
+                        type="text"
+                        aria-label="Manual Logout/End timestamp"
+                        value={endTimeMode === 'auto' ? currentEstPreview : manualEndTime}
+                        onChange={(e) => handleManualEndTimeChange(e.target.value)}
+                        placeholder={currentEstPreview}
+                        title="Format: DD MMM YYYY HH:00:00 (edit directly or choose an hour)"
+                        className={`w-44 text-xs font-mono px-2 py-1 rounded-md border focus:outline-none focus:ring-2 ${
+                          endTimeMode === 'manual'
+                            ? 'bg-amber-50/70 border-amber-300 text-amber-900 font-semibold focus:ring-amber-500'
+                            : 'bg-white border-slate-300 text-slate-700 focus:ring-indigo-500'
+                        }`}
+                      />
+
+                      {endTimeMode === 'manual' ? (
+                        <button
+                          type="button"
+                          onClick={resetEndTimeToAuto}
+                          title="Reset back to current EST hour"
+                          className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-amber-800 bg-amber-100 hover:bg-amber-200 rounded-md transition-colors"
+                        >
+                          <RotateCcw size={11} />
+                          <span>Auto</span>
+                        </button>
+                      ) : (
+                        <span className="text-[10px] font-semibold uppercase tracking-wide text-indigo-700 bg-indigo-50 border border-indigo-200 px-1.5 py-0.5 rounded">
+                          Auto
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
               </div>
 
               <div className="text-xs text-slate-500 hidden xl:flex items-center gap-2">
@@ -114,50 +247,188 @@ export default function App() {
               </div>
             </div>
 
-            {/* 4 Sanitizer Cards Grid */}
-            <div className="grid grid-cols-1 md:grid-cols-2 2xl:grid-cols-4 gap-5 flex-1 overflow-y-auto pb-4">
+            {/* 3 Sanitizer Cards Grid */}
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5 flex-1 overflow-y-auto pb-4">
               <SanitizerSection 
-                title="1. Zendesk TPH"
+                title="1. Timelogs"
+                badge="Timelogs"
+                description={
+                  !autoFillMissingEnd
+                    ? "Filters blank logins, keeps missing 'Log Out' blank, and sorts by date & employee."
+                    : endTimeMode === 'manual'
+                      ? `Filters blank logins, fills missing 'Log Out' with ${manualEndTime || currentEstPreview}, and sorts by date & employee.`
+                      : "Filters blank logins, fills missing 'Log Out' with current EST hour, and sorts by date & employee."
+                }
+                processFn={processTimelogs}
+                globalIncludeHeaders={includeHeaders}
+                autoFillMissingEnd={autoFillMissingEnd}
+                customEndTime={effectiveCustomEndTime}
+                searchPlaceholder="Search employee name..."
+              />
+              <SanitizerSection 
+                title="2. Breaklogs (Cutoff)"
+                badge="Interval Cutoff"
+                description={
+                  !autoFillMissingEnd
+                    ? `Removes breaks starting after ${manualEndTime || currentEstPreview}, caps crossed breaks to ${manualEndTime || currentEstPreview}, and recalculates hours.`
+                    : endTimeMode === 'manual'
+                      ? `Removes breaks after ${manualEndTime || currentEstPreview}, caps crossed & blank End times to ${manualEndTime || currentEstPreview}, and recalculates hours.`
+                      : `Removes breaks after ${currentEstPreview}, caps crossed & blank End times to current EST hour, and recalculates hours.`
+                }
+                processFn={processBreaklogsCutoff}
+                globalIncludeHeaders={includeHeaders}
+                autoFillMissingEnd={autoFillMissingEnd}
+                customEndTime={effectiveCustomEndTime}
+                searchPlaceholder="Search employee name..."
+              />
+              <SanitizerSection 
+                title="3. Zendesk TPH"
                 badge="Tickets RD"
                 description="Filters non-Flex agents, matches ZD Names, and exports comment columns."
                 processFn={processZendesk}
                 globalIncludeHeaders={includeHeaders}
                 searchPlaceholder="Search agent or date..."
               />
+            </div>
+          </div>
+        )}
+
+        {activeTab === 'daily' && (
+          <div className="flex flex-col flex-1 gap-4 overflow-hidden">
+            {/* Global Settings Bar */}
+            <div className="flex flex-wrap items-center justify-between gap-4 bg-white px-4 py-3 rounded-xl border border-slate-200 shadow-sm shrink-0">
+              <div className="flex flex-wrap items-center gap-6">
+                <label className="flex items-center gap-2 text-sm font-bold text-slate-700 cursor-pointer select-none">
+                  <input 
+                    type="checkbox" 
+                    checked={includeHeaders}
+                    onChange={(e) => setIncludeHeaders(e.target.checked)}
+                    className="w-4 h-4 text-emerald-600 rounded border-slate-300 focus:ring-emerald-500"
+                  />
+                  <span>Default: Include Headers in TSV Outputs</span>
+                </label>
+
+                <div className="hidden sm:block h-4 w-px bg-slate-200" aria-hidden="true" />
+
+                <div className="flex flex-wrap items-center gap-3">
+                  <label className="flex items-center gap-2 text-sm font-bold text-slate-700 cursor-pointer select-none">
+                    <input 
+                      type="checkbox" 
+                      checked={autoFillMissingEnd}
+                      onChange={(e) => setAutoFillMissingEnd(e.target.checked)}
+                      className="w-4 h-4 text-emerald-600 rounded border-slate-300 focus:ring-emerald-500"
+                    />
+                    <span>
+                      Fill missing Logout/End times{' '}
+                      <span className="font-normal text-slate-500">(Timelogs &amp; Breaklogs)</span>
+                    </span>
+                  </label>
+
+                  {autoFillMissingEnd && (
+                    <div className="flex flex-wrap items-center gap-2 bg-slate-50 px-2.5 py-1.5 rounded-lg border border-slate-200">
+                      <Clock size={14} className={endTimeMode === 'manual' ? 'text-amber-600 shrink-0' : 'text-emerald-600 shrink-0'} />
+                      <select
+                        aria-label="Select EST hour for missing Logout/End times"
+                        value={selectedEstHour}
+                        onChange={(e) => handleEstHourSelect(e.target.value)}
+                        className="text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-md px-2 py-1 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                      >
+                        <option value="auto">Auto EST (Current Hour)</option>
+                        {EST_HOUR_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                        {selectedEstHour === 'custom' && (
+                          <option value="custom">Custom Timestamp</option>
+                        )}
+                      </select>
+
+                      <input
+                        type="text"
+                        aria-label="Manual Logout/End timestamp"
+                        value={endTimeMode === 'auto' ? currentEstPreview : manualEndTime}
+                        onChange={(e) => handleManualEndTimeChange(e.target.value)}
+                        placeholder={currentEstPreview}
+                        title="Format: DD MMM YYYY HH:00:00 (edit directly or choose an hour)"
+                        className={`w-44 text-xs font-mono px-2 py-1 rounded-md border focus:outline-none focus:ring-2 ${
+                          endTimeMode === 'manual'
+                            ? 'bg-amber-50/70 border-amber-300 text-amber-900 font-semibold focus:ring-amber-500'
+                            : 'bg-white border-slate-300 text-slate-700 focus:ring-emerald-500'
+                        }`}
+                      />
+
+                      {endTimeMode === 'manual' ? (
+                        <button
+                          type="button"
+                          onClick={resetEndTimeToAuto}
+                          title="Reset back to current EST hour"
+                          className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-amber-800 bg-amber-100 hover:bg-amber-200 rounded-md transition-colors"
+                        >
+                          <RotateCcw size={11} />
+                          <span>Auto</span>
+                        </button>
+                      ) : (
+                        <span className="text-[10px] font-semibold uppercase tracking-wide text-emerald-700 bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded">
+                          Auto
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="text-xs text-slate-500 hidden xl:flex items-center gap-2">
+                <FileSpreadsheet size={14} className="text-emerald-600" />
+                <span>Daily Reports Workspace (Ready for custom processing)</span>
+              </div>
+            </div>
+
+            {/* 4 Daily Reports Cards Grid */}
+            <div className="grid grid-cols-1 md:grid-cols-2 2xl:grid-cols-4 gap-5 flex-1 overflow-y-auto pb-4">
               <SanitizerSection 
-                title="2. Timelogs"
-                badge="Timelogs"
+                title="1. Timelogs"
+                badge="Daily / Timelogs"
                 description={
-                  autoFillMissingEnd
-                    ? "Filters blank logins, fills missing 'Log Out' with EST, and sorts by date & employee."
-                    : "Filters blank logins, keeps missing 'Log Out' blank, and sorts by date & employee."
+                  !autoFillMissingEnd
+                    ? "Filters blank logins, keeps missing 'Log Out' blank, and sorts by date & employee."
+                    : endTimeMode === 'manual'
+                      ? `Filters blank logins, fills missing 'Log Out' with ${manualEndTime || currentEstPreview}, and sorts by date & employee.`
+                      : "Filters blank logins, fills missing 'Log Out' with current EST hour, and sorts by date & employee."
                 }
                 processFn={processTimelogs}
                 globalIncludeHeaders={includeHeaders}
                 autoFillMissingEnd={autoFillMissingEnd}
+                customEndTime={effectiveCustomEndTime}
                 searchPlaceholder="Search employee name..."
               />
               <SanitizerSection 
-                title="3. Breaklogs"
-                badge="Breaklogs"
+                title="2. Breaklogs"
+                badge="Daily / Breaklogs"
                 description={
-                  autoFillMissingEnd
-                    ? "Filters blank starts, fills missing 'End' with EST, and sorts by date & employee."
-                    : "Filters blank starts, keeps missing 'End' blank, and sorts by date & employee."
+                  !autoFillMissingEnd
+                    ? "Filters blank starts, keeps missing 'End' blank, and sorts by date & employee."
+                    : endTimeMode === 'manual'
+                      ? `Filters blank starts, fills missing 'End' with ${manualEndTime || currentEstPreview}, and sorts by date & employee.`
+                      : "Filters blank starts, fills missing 'End' with current EST hour, and sorts by date & employee."
                 }
                 processFn={processBreaklogs}
                 globalIncludeHeaders={includeHeaders}
                 autoFillMissingEnd={autoFillMissingEnd}
+                customEndTime={effectiveCustomEndTime}
                 searchPlaceholder="Search employee name..."
               />
-              <SanitizerSection 
-                title="4. Hourly Comments"
-                badge="Col B–G (Google Sheets)"
-                description="Filters .e@getflex.com, sorts Date → Email → Hour. Formatted for Sheet Col B."
-                processFn={processHourlyComments}
+              <DailyProdSection 
                 globalIncludeHeaders={includeHeaders}
-                isHourlyComments={true}
-                searchPlaceholder="Search agent email..."
+                onNavigateToRoster={() => setActiveTab('roster')}
+              />
+              <SanitizerSection 
+                title="4. Hourly Prod"
+                badge="Hourly Prod"
+                description="Upload and preview Hourly Prod CSV logs. Ready for custom aggregation."
+                processFn={processHourlyProd}
+                globalIncludeHeaders={includeHeaders}
+                searchPlaceholder="Filter Hourly Prod records..."
               />
             </div>
           </div>
@@ -166,6 +437,18 @@ export default function App() {
         {activeTab === 'volumes' && (
           <div className="flex-1 min-h-0 overflow-y-auto pb-4">
             <VolumeExtractorWidget />
+          </div>
+        )}
+
+        {activeTab === 'billable' && (
+          <div className="flex-1 min-h-0 pb-4 overflow-hidden flex flex-col">
+            <BillableHoursTab />
+          </div>
+        )}
+
+        {activeTab === 'roster' && (
+          <div className="flex-1 min-h-0 overflow-y-auto pb-4">
+            <RosterTab />
           </div>
         )}
 
@@ -187,7 +470,7 @@ function SanitizerSection({
   processFn,
   globalIncludeHeaders,
   autoFillMissingEnd,
-  isHourlyComments,
+  customEndTime,
   searchPlaceholder = "Filter records..."
 }: {
   title: string;
@@ -196,7 +479,7 @@ function SanitizerSection({
   processFn: Function;
   globalIncludeHeaders: boolean;
   autoFillMissingEnd?: boolean;
-  isHourlyComments?: boolean;
+  customEndTime?: string;
   searchPlaceholder?: string;
 }) {
   const [file, setFile] = useState<File | null>(null);
@@ -232,6 +515,26 @@ function SanitizerSection({
     }
   }, [localIncludeHeaders, rows, columns]);
 
+  // Auto-reprocess already-loaded Timelogs/Breaklogs if end-time settings change
+  useEffect(() => {
+    if (typeof autoFillMissingEnd !== 'boolean' || !file || status !== 'success') {
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      const result = await processFn(file, localIncludeHeaders, autoFillMissingEnd, customEndTime);
+      if (!cancelled && result.success) {
+        setOutput(result.tsvData || '');
+        setRows(result.rows || null);
+        setColumns(result.columns || []);
+        setRawCount(result.rawRowCount ?? null);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [autoFillMissingEnd, customEndTime]);
+
   const addLog = (type: string, msg: string) => {
     setLogs(prev => [...prev, { type, msg }]);
   };
@@ -248,13 +551,15 @@ function SanitizerSection({
     if (typeof autoFillMissingEnd === 'boolean') {
       addLog(
         'INFO',
-        autoFillMissingEnd
-          ? 'Missing Logout/End times: Auto-filling with current EST hour.'
-          : 'Missing Logout/End times: Keeping blank.'
+        !autoFillMissingEnd
+          ? 'Missing Logout/End times: Keeping blank.'
+          : customEndTime
+            ? `Missing Logout/End times: Filling with manual time (${customEndTime}).`
+            : 'Missing Logout/End times: Auto-filling with current EST hour.'
       );
     }
 
-    const result = await processFn(file, localIncludeHeaders, autoFillMissingEnd);
+    const result = await processFn(file, localIncludeHeaders, autoFillMissingEnd, customEndTime);
 
     if (result.success) {
       setStatus('success');
@@ -473,7 +778,6 @@ function SanitizerSection({
                     <PreviewTable 
                       rows={filteredRows} 
                       columns={columns} 
-                      isHourlyComments={isHourlyComments} 
                     />
                   </div>
                   
@@ -567,7 +871,6 @@ function SanitizerSection({
                 <PreviewTable 
                   rows={filteredRows} 
                   columns={columns} 
-                  isHourlyComments={isHourlyComments} 
                   isModal={true}
                 />
               </div>
@@ -593,12 +896,10 @@ function SanitizerSection({
 function PreviewTable({ 
   rows, 
   columns, 
-  isHourlyComments,
   isModal = false 
 }: { 
   rows: Record<string, any>[]; 
   columns: string[]; 
-  isHourlyComments?: boolean;
   isModal?: boolean;
 }) {
   if (rows.length === 0) {
@@ -609,28 +910,13 @@ function PreviewTable({
     );
   }
 
-  // Column letters for Columns B through G
-  const colLetterMap: Record<number, string> = {
-    0: 'Col B',
-    1: 'Col C',
-    2: 'Col D',
-    3: 'Col E',
-    4: 'Col F',
-    5: 'Col G'
-  };
-
   return (
     <table className="w-full text-left border-collapse text-[11px] font-sans">
       <thead>
         <tr className="bg-slate-100/90 text-slate-700 sticky top-0 border-b border-slate-200 z-10 shadow-xs">
           <th className="py-2 px-2.5 font-bold text-slate-400 w-10 text-center">#</th>
-          {columns.map((col, idx) => (
+          {columns.map((col) => (
             <th key={col} className="py-2 px-2.5 font-bold whitespace-nowrap">
-              {isHourlyComments && colLetterMap[idx] && (
-                <span className="block text-[9px] font-mono text-indigo-600 font-semibold uppercase">
-                  {colLetterMap[idx]}
-                </span>
-              )}
               {col}
             </th>
           ))}
@@ -643,8 +929,15 @@ function PreviewTable({
               {rowIdx + 1}
             </td>
             {columns.map((col) => {
-              const val = row[col];
-              const isColD = isHourlyComments && col === 'Updater name';
+              const rawVal = row[col];
+              // Strip redundant trailing zeroes from decimals (e.g. 24.000000000000000000 -> 24, 0.000000000000000000 -> 0)
+              let val = rawVal;
+              if (typeof rawVal === 'string' && /^-?\d+\.\d+$/.test(rawVal.trim())) {
+                const num = Number(rawVal.trim());
+                if (!isNaN(num)) {
+                  val = Number.isInteger(num) ? num : parseFloat(num.toFixed(6));
+                }
+              }
               return (
                 <td 
                   key={col} 
@@ -654,9 +947,7 @@ function PreviewTable({
                       : ''
                   }`}
                 >
-                  {isColD && !val ? (
-                    <span className="text-slate-300 italic text-[10px] select-none">(blank for formula)</span>
-                  ) : val !== undefined && val !== null && val !== '' ? (
+                  {val !== undefined && val !== null && val !== '' ? (
                     String(val)
                   ) : (
                     <span className="text-slate-300">-</span>
